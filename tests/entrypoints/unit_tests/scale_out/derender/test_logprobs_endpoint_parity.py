@@ -125,6 +125,7 @@ def test_chat_derender_matches_coupled_chat(tokenizer, vocab_ids, serving_chat, 
         _generate(token_ids, dicts),
         tokenizer,
         top_limit=_chat_top_logprobs_limit(request),
+        cut_by_rank=True,
     )
     assert derendered.model_dump() == coupled.model_dump()
 

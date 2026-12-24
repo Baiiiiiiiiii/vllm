@@ -1366,6 +1366,59 @@ def _chat_request(**kwargs):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("path", ["batch", "stream", "parsed_stream"])
+async def test_chat_top_logprobs_leave_out_sampled_token_ranked_below_k(request, path):
+    """`/v1/chat/completions` lists the `top_logprobs` most likely tokens, so
+    every chat derender path leaves out a sampled token that ranks below them.
+    Generate sends the engine row as is: for `top_logprobs=2` with the rank-3
+    token sampled, that token, then ranks 1 and 2 (told apart here by their
+    logprobs)."""
+    sampled = _FakeParser.CONTENT
+    candidates = [(sampled, -3.0, 3), (11, -1.0, 1), (12, -2.0, 2)]
+    logprobs = {
+        "content": [
+            {
+                "token_id": sampled,
+                "logprob": -3.0,
+                "rank": 3,
+                "top_logprobs": [
+                    {"token_id": tid, "logprob": lp, "rank": rank}
+                    for tid, lp, rank in candidates
+                ],
+            }
+        ]
+    }
+    chat_request = _chat_request(logprobs=True, top_logprobs=2)
+    if path == "batch":
+        choices, _, _ = await request.getfixturevalue("derenderer").derender_chat(
+            GenerateTokensResponse(
+                request_id="t",
+                choices=[
+                    GenerateTokensChoice(
+                        index=0,
+                        token_ids=[sampled],
+                        finish_reason="stop",
+                        logprobs=logprobs,
+                    )
+                ],
+            ),
+            chat_request=chat_request,
+            prompt_token_ids=[1, 2],
+        )
+        content = choices[0].logprobs.content
+    else:
+        fixture = "derenderer" if path == "stream" else "parsed_derenderer"
+        chunk, _ = await request.getfixturevalue(fixture).derender_chat_stream(
+            model=MODEL_NAME,
+            generate_chunk=_make_stream_chunk([sampled], logprobs=logprobs),
+            chat_request=chat_request,
+            prompt_token_ids=[1, 2],
+        )
+        content = chunk.choices[0].logprobs.content
+    assert [top.logprob for top in content[0].top_logprobs] == [-1.0, -2.0]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("derenderer_fixture", ["derenderer", "parsed_derenderer"])
 @pytest.mark.parametrize(
     ("add_generation_prompt", "role", "echoed"),

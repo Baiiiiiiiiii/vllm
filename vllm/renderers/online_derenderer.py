@@ -316,6 +316,7 @@ class OnlineDerenderer:
                     choice.logprobs,
                     tokenizer,
                     top_limit=top_limit,
+                    cut_by_rank=True,
                     return_tokens_as_token_ids=return_tokens_as_token_ids,
                 )
                 if choice.logprobs is not None and not hide_metadata
@@ -777,6 +778,7 @@ class OnlineDerenderer:
                     tokenizer,
                     initial_context_token_ids=state.logprob_context_token_ids,
                     top_limit=top_limit,
+                    cut_by_rank=True,
                     return_tokens_as_token_ids=return_tokens_as_token_ids,
                 )
 
@@ -977,6 +979,7 @@ class OnlineDerenderer:
                     tokenizer,
                     initial_context_token_ids=state.logprob_context_token_ids,
                     top_limit=top_limit,
+                    cut_by_rank=True,
                     return_tokens_as_token_ids=return_tokens_as_token_ids,
                 )
             logprob_context = _logprob_context_tail(
@@ -1524,6 +1527,7 @@ def _resolve_logprobs(
     tokenizer: TokenizerLike,
     initial_context_token_ids: Sequence[int] = (),
     top_limit: int | None = None,
+    cut_by_rank: bool = False,
     return_tokens_as_token_ids: bool = False,
 ) -> ChatCompletionLogProbs:
     """Convert generate's integer-id logprobs to the OpenAI chat shape.
@@ -1538,7 +1542,9 @@ def _resolve_logprobs(
     Generate returns every candidate the engine produced for a position (the
     sampled token first, then the top k). `top_limit` applies the target
     endpoint's cut before decoding, so each derender endpoint returns what its
-    coupled counterpart would; None keeps all of them.
+    coupled counterpart would: the first `top_limit` candidates, or with
+    `cut_by_rank` (chat) the ones ranked within `top_limit`, up to
+    `top_limit`. None keeps all of them.
     """
     if logprobs.content is None:
         return ChatCompletionLogProbs()
@@ -1547,9 +1553,17 @@ def _resolve_logprobs(
     resolved_content = []
 
     for entry in logprobs.content:
-        top_entries = (
-            entry.top_logprobs if top_limit is None else entry.top_logprobs[:top_limit]
-        )
+        top_entries = entry.top_logprobs
+        if top_limit is not None:
+            if cut_by_rank:
+                # `rank` is None for a sampled token whose logprob was NaN
+                # (engine rank 0), which coupled chat keeps as well.
+                top_entries = [
+                    top
+                    for top in top_entries
+                    if top.rank is None or top.rank <= top_limit
+                ]
+            top_entries = top_entries[:top_limit]
         # One batch per position: the sampled id and its kept top-k ids.
         token_ids = [entry.token_id, *(top.token_id for top in top_entries)]
         decoded = (
